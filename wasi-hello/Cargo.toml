@@ -1,0 +1,9 @@
+[package]
+name = "wasi-hello"
+version = "0.1.0"
+edition = "2021"
+description = "Minimal WASI hello world for testing the browser polyfill"
+
+[[bin]]
+name = "wasi_hello"
+path = "src/main.rs"

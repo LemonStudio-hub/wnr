@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>WASI Demo - wasm32-wasi in Browser</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    body {
+      font-family: 'Monaco', 'Menlo', 'Consolas', monospace;
+      background: #1a1a2e;
+      color: #00ff88;
+      padding: 2rem;
+      min-height: 100vh;
+    }
+
+    h1 {
+      color: #00ff88;
+      margin-bottom: 1rem;
+      font-size: 1.5rem;
+    }
+
+    .subtitle {
+      color: #888;
+      margin-bottom: 2rem;
+      font-size: 0.9rem;
+    }
+
+    #output {
+      background: #0d0d1a;
+      border: 1px solid #333;
+      border-radius: 8px;
+      padding: 1.5rem;
+      min-height: 300px;
+      white-space: pre-wrap;
+      word-wrap: break-word;
+      line-height: 1.6;
+      font-size: 0.9rem;
+    }
+
+    #output .stdout {
+      color: #00ff88;
+    }
+
+    #output .stderr {
+      color: #ff4444;
+    }
+
+    #output .info {
+      color: #4488ff;
+    }
+
+    #output .error {
+      color: #ff4444;
+      font-weight: bold;
+    }
+
+    #output .success {
+      color: #00ff88;
+      font-weight: bold;
+    }
+
+    .controls {
+      margin-bottom: 1.5rem;
+    }
+
+    button {
+      background: #00ff88;
+      color: #1a1a2e;
+      border: none;
+      padding: 0.75rem 1.5rem;
+      border-radius: 4px;
+      cursor: pointer;
+      font-family: inherit;
+      font-weight: bold;
+      font-size: 0.9rem;
+      transition: background 0.2s;
+    }
+
+    button:hover {
+      background: #00cc6a;
+    }
+
+    button:disabled {
+      background: #333;
+      color: #666;
+      cursor: not-allowed;
+    }
+
+    .status {
+      margin-top: 1rem;
+      padding: 0.75rem;
+      border-radius: 4px;
+      display: none;
+    }
+
+    .status.running {
+      display: block;
+      background: #1a1a3e;
+      color: #4488ff;
+    }
+
+    .status.complete {
+      display: block;
+      background: #1a2e1a;
+      color: #00ff88;
+    }
+
+    .status.error {
+      display: block;
+      background: #2e1a1a;
+      color: #ff4444;
+    }
+  </style>
+</head>
+<body>
+  <h1>🦀 WASI Demo</h1>
+  <p class="subtitle">
+    Running a Rust program compiled to <code>wasm32-wasip1</code> in the browser
+    using <strong>uwasi</strong> + <strong>BrowserFS</strong>
+  </p>
+
+  <div class="controls">
+    <button id="run-btn" onclick="runDemo()">▶ Run WASI Program</button>
+    <button id="clear-btn" onclick="clearOutput()">✕ Clear</button>
+  </div>
+
+  <div id="output"></div>
+
+  <div id="status" class="status"></div>
+
+  <!-- Load BrowserFS from CDN -->
+  <script src="https://cdn.jsdelivr.net/npm/browserfs@2.0.0/dist/browserfs.min.js"></script>
+
+  <!-- Load uwasi from CDN -->
+  <script type="module">
+    import { WASI, useAll } from 'https://cdn.jsdelivr.net/npm/uwasi@1.4.1/lib/esm/index.js';
+
+    // Make WASI available globally for the demo
+    window.WASI = WASI;
+    window.useAll = useAll;
+    window.wasiReady = true;
+    window.dispatchEvent(new Event('wasi-ready'));
+  </script>
+
+  <script type="module">
+    // Wait for dependencies to load
+    await new Promise((resolve) => {
+      if (window.wasiReady) {
+        resolve();
+      } else {
+        window.addEventListener('wasi-ready', resolve);
+      }
+    });
+
+    const outputEl = document.getElementById('output');
+    const statusEl = document.getElementById('status');
+    const runBtn = document.getElementById('run-btn');
+
+    function log(text, className = '') {
+      const span = document.createElement('span');
+      span.className = className;
+      span.textContent = text + '\n';
+      outputEl.appendChild(span);
+      outputEl.scrollTop = outputEl.scrollHeight;
+    }
+
+    function setStatus(text, className) {
+      statusEl.textContent = text;
+      statusEl.className = 'status ' + className;
+    }
+
+    window.clearOutput = function() {
+      outputEl.innerHTML = '';
+      statusEl.className = 'status';
+    };
+
+    window.runDemo = async function() {
+      runBtn.disabled = true;
+      clearOutput();
+      setStatus('Initializing...', 'running');
+
+      try {
+        // 1. Initialize BrowserFS
+        log('[info] Initializing BrowserFS (InMemory backend)...', 'info');
+        const fs = await new Promise((resolve, reject) => {
+          BrowserFS.configure({
+            fs: 'InMemory'
+          }, (err) => {
+            if (err) reject(new Error('BrowserFS init failed: ' + err.message));
+            else resolve(BrowserFS.BFSRequire('fs'));
+          });
+        });
+        log('[info] BrowserFS initialized successfully', 'info');
+
+        // 2. Create /tmp directory
+        try { fs.mkdirSync('/tmp', { recursive: true }); } catch {}
+
+        // 3. Create WASI instance
+        log('[info] Creating WASI instance with uwasi...', 'info');
+
+        let stdoutBuffer = '';
+        let stderrBuffer = '';
+
+        const wasi = new window.WASI({
+          version: 'preview1',
+          args: ['wasi-hello', '--demo'],
+          env: {
+            HOME: '/home',
+            WASI_TEST: 'browser-wasi-polyfill'
+          },
+          stdout: (chunk) => {
+            const text = new TextDecoder().decode(chunk);
+            stdoutBuffer += text;
+            log(text.trimEnd(), 'stdout');
+          },
+          stderr: (chunk) => {
+            const text = new TextDecoder().decode(chunk);
+            stderrBuffer += text;
+            log('[stderr] ' + text.trimEnd(), 'stderr');
+          },
+          preopens: { '/': fs },
+          features: [window.useAll()]
+        });
+        log('[info] WASI instance created', 'info');
+
+        // 4. Load the WASM module
+        log('[info] Loading wasi_hello.wasm...', 'info');
+        const response = await fetch('/wasi_hello.wasm');
+        if (!response.ok) {
+          throw new Error(`Failed to fetch WASM: ${response.status} ${response.statusText}`);
+        }
+        const wasmBytes = await response.arrayBuffer();
+        log(`[info] WASM module loaded (${wasmBytes.byteLength} bytes)`, 'info');
+
+        // 5. Compile and instantiate
+        log('[info] Compiling WASM module...', 'info');
+        const wasmModule = await WebAssembly.compile(wasmBytes);
+
+        log('[info] Instantiating with WASI imports...', 'info');
+        const instance = await WebAssembly.instantiate(wasmModule, {
+          wasi_snapshot_preview1: wasi.wasiImport
+        });
+
+        // 6. Run the program
+        log('\n--- Program Output ---\n', 'info');
+        setStatus('Running WASI program...', 'running');
+
+        let exitCode = 0;
+        try {
+          wasi.start(instance);
+        } catch (e) {
+          if (e.code !== undefined) {
+            exitCode = e.code;
+          } else {
+            throw e;
+          }
+        }
+
+        log('\n--- Program Exited ---', 'info');
+        log(`Exit code: ${exitCode}`, exitCode === 0 ? 'success' : 'error');
+
+        setStatus(`Program completed with exit code ${exitCode}`, 'complete');
+
+      } catch (error) {
+        log(`\n[error] ${error.message}`, 'error');
+        console.error(error);
+        setStatus('Error: ' + error.message, 'error');
+      } finally {
+        runBtn.disabled = false;
+      }
+    };
+
+    // Auto-run on load (optional - comment out if you want manual trigger)
+    // runDemo();
+  </script>
+</body>
+</html>
